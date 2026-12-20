@@ -1,0 +1,48 @@
+name: app
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  ci:
+    uses: ./.github/workflows/ci-template.yml
+    with:
+      context: app
+      image: azure-k8s-delivery
+
+  deploy:
+    needs: ci
+    runs-on: ubuntu-latest
+    env:
+      IMAGE: ${{ needs.ci.outputs.image }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: ${{ needs.ci.outputs.artifact }}
+          path: ${{ runner.temp }}
+      - uses: helm/kind-action@ea822c7bf1874f08e5a491df991c228edffc3376 # v1.15.2
+        with:
+          cluster_name: ci
+      - run: kind load image-archive "$RUNNER_TEMP/image.tar" --name ci
+      - name: Deploy
+        run: |
+          sed "s|image: IMAGE|image: $IMAGE|" k8s/app.yaml | kubectl apply -f -
+          kubectl rollout status deployment/app --timeout=120s
+      - name: Smoke test
+        run: |
+          kubectl port-forward service/app 8080:80 >/dev/null &
+          curl -fsS --retry 10 --retry-connrefused --retry-delay 1 http://localhost:8080/healthz
+          curl -fsS http://localhost:8080/
+      - name: Debug on failure
+        if: failure()
+        run: |
+          kubectl get pods -o wide
+          kubectl describe deployment/app
+          kubectl logs deployment/app --all-containers --tail=50 || true
